@@ -113,8 +113,15 @@ export const customCallWindow: CallWindowRenderer = (container, call) => {
     const render = () => {
         // Same label for both kinds — "connecting" means not yet connected
         // either way, regardless of how long it takes to get there.
-        status.textContent =
-            call.state === "connected" && call.held ? "on hold" : call.state === "connected" && call.remoteHeld ? "on hold by them" : call.state
+        // A lost connection matters more than hold: it is why the line has gone quiet.
+        let label: string = call.state
+        if (call.state === "connected") {
+            if (call.reconnecting) label = "reconnecting..."
+            else if (call.remoteReconnecting) label = "they're reconnecting..."
+            else if (call.held) label = "on hold"
+            else if (call.remoteHeld) label = "on hold by them"
+        }
+        status.textContent = label
         controls.innerHTML = ""
         keypad.style.display = keypadOpen && call.state === "connected" ? "block" : "none"
 
@@ -149,6 +156,7 @@ export const customCallWindow: CallWindowRenderer = (container, call) => {
     render()
     const offState = call.on("state", render)
     const offHold = call.on("hold", render)
+    const offReconnecting = call.on("reconnecting", render)
 
     // Draggable via the header, same convention as the SDK's own default window.
     let drag: { startX: number; startY: number; baseX: number; baseY: number } | null = null
@@ -167,6 +175,7 @@ export const customCallWindow: CallWindowRenderer = (container, call) => {
     return () => {
         offState()
         offHold()
+        offReconnecting()
         if (interval) clearInterval(interval)
     }
 }
