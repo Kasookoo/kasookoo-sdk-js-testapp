@@ -52,7 +52,7 @@ self.addEventListener('notificationclick', (event) => {
 const messaging = firebase.messaging();
 
 // Bumped whenever this file changes, so the SDK can warn about a stale copy.
-const KASOOKOO_SW_VERSION = 6;
+const KASOOKOO_SW_VERSION = 7;
 
 // Take over from any running copy straight away, so the version the SDK checks
 // is the one actually running.
@@ -96,7 +96,8 @@ messaging.onBackgroundMessage(async (payload) => {
 
     await self.registration.showNotification(title, {
         body,
-        tag: data.room_name || data.conversation_id || undefined,
+        tag: (data.action === 'receive_call' && data.room_name) ||
+            payload.messageId || data.message_id || data.conversation_id,
         data,
     });
 });
@@ -111,9 +112,9 @@ self.addEventListener('message', (event) => {
         if (event.source) event.source.postMessage(reply);
     }
 
-    if (message.type === 'unfocused_call') {
+    if (message.type === 'unfocused_notification') {
         // Firebase can send the same push to several tabs. Check focus across
-        // all of them and use one tag per call so they share one notification.
+        // all of them and reuse the tag so the same push shares one notification.
         event.waitUntil(
             self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
                 if (clients.some((client) => client.focused && client.visibilityState === 'visible')) return;
