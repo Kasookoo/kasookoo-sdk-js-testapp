@@ -52,7 +52,7 @@ self.addEventListener('notificationclick', (event) => {
 const messaging = firebase.messaging();
 
 // Bumped whenever this file changes, so the SDK can warn about a stale copy.
-const KASOOKOO_SW_VERSION = 5;
+const KASOOKOO_SW_VERSION = 6;
 
 // Take over from any running copy straight away, so the version the SDK checks
 // is the one actually running.
@@ -62,12 +62,13 @@ self.addEventListener('install', () => self.skipWaiting());
 // user on another tab. The page itself is still alive in both cases, so hand it
 // the payload as well as showing the notification: that is what lets the SDK
 // raise the call window and emit message events while you are away.
-messaging.onBackgroundMessage((payload) => {
+messaging.onBackgroundMessage(async (payload) => {
     const data = payload.data || {};
     const title = payload.notification?.title || data.title || 'Kasookoo';
     const body = payload.notification?.body || data.body || '';
 
-    self.clients
+    // Firebase keeps the push event alive until this callback settles.
+    await self.clients
         .matchAll({ type: 'window', includeUncontrolled: true })
         .then((clients) => {
             for (const client of clients) {
@@ -93,17 +94,35 @@ messaging.onBackgroundMessage((payload) => {
     // displayed it before this handler runs; showing it again made it appear twice.
     if (payload.notification) return;
 
-    self.registration.showNotification(title, {
+    await self.registration.showNotification(title, {
         body,
         tag: data.room_name || data.conversation_id || undefined,
         data,
     });
 });
 
-// Version handshake — lets the SDK detect an out-of-date copy of this file.
 self.addEventListener('message', (event) => {
-    if (event.data && event.data.source === 'kasookoo-sdk' && event.data.type === 'ping') {
+    const message = event.data;
+    if (message?.source !== 'kasookoo-sdk') return;
+
+    // Version handshake — lets the SDK detect an out-of-date copy of this file.
+    if (message.type === 'ping') {
         const reply = { source: 'kasookoo-sdk', version: KASOOKOO_SW_VERSION, type: 'pong' };
         if (event.source) event.source.postMessage(reply);
+    }
+
+    if (message.type === 'unfocused_call') {
+        // Firebase can send the same push to several tabs. Check focus across
+        // all of them and use one tag per call so they share one notification.
+        event.waitUntil(
+            self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+                if (clients.some((client) => client.focused && client.visibilityState === 'visible')) return;
+                return self.registration.showNotification(message.title, {
+                    body: message.body,
+                    tag: message.tag,
+                    renotify: false,
+                });
+            })
+        );
     }
 });
