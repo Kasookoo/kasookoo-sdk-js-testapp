@@ -32,6 +32,45 @@ firebase.initializeApp({
     measurementId: "G-QVD0JRWHK0"
 });
 
+// Where a click on a message notification goes when no tab of the app is open
+// (`KasookooConfig.notificationClickUrl`). Stored, because the browser stops idle
+// workers and the click may come long after the page told us.
+const CONFIG_CACHE = 'kasookoo-push';
+const CLICK_URL_KEY = '/kasookoo-push/click-url';
+
+// Notifications the page asks for carry no data, only a tag, so remember which
+// conversation each recent push belongs to.
+const recentPushes = new Map();
+
+self.addEventListener('push', (event) => {
+    let payload;
+    try {
+        payload = event.data?.json();
+    } catch {
+        return;
+    }
+    const data = payload?.data;
+    if (!data?.conversation_id || data.silent === 'true') return;
+    for (const key of [payload.fcmMessageId, data.message_id, data.conversation_id]) {
+        if (key) recentPushes.set(key, data);
+    }
+    while (recentPushes.size > 100) recentPushes.delete(recentPushes.keys().next().value);
+});
+
+async function openConversation(data) {
+    const cache = await caches.open(CONFIG_CACHE);
+    const saved = await cache.match(CLICK_URL_KEY);
+    const url = new URL(saved ? await saved.text() : '/', self.location.origin);
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const client = clients.find((c) => new URL(c.url).pathname === url.pathname) || clients[0];
+    if (!client) {
+        url.searchParams.set('kasookoo_conversation', data.conversation_id);
+        return self.clients.openWindow(url.href);
+    }
+    await client.focus();
+    client.postMessage({ source: 'kasookoo-sdk', type: 'notification_click', data });
+}
+
 // Registered BEFORE firebase.messaging() on purpose: for notifications Firebase
 // displays itself, its own click handler closes them and stops here when no link
 // is set, so the app would never be focused. Listeners run in registration order,
@@ -39,6 +78,13 @@ firebase.initializeApp({
 self.addEventListener('notificationclick', (event) => {
     event.stopImmediatePropagation();
     event.notification.close();
+    // Firebase nests the data of the notifications it displays itself.
+    const stored = event.notification.data;
+    const data = stored?.FCM_MSG?.data ?? stored;
+    if (data?.conversation_id && data.action !== 'receive_call') {
+        event.waitUntil(openConversation(data));
+        return;
+    }
     event.waitUntil(
         self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
             for (const client of clients) {
@@ -52,7 +98,7 @@ self.addEventListener('notificationclick', (event) => {
 const messaging = firebase.messaging();
 
 // Bumped whenever this file changes, so the SDK can warn about a stale copy.
-const KASOOKOO_SW_VERSION = 7;
+const KASOOKOO_SW_VERSION = 8;
 
 // Take over from any running copy straight away, so the version the SDK checks
 // is the one actually running.
@@ -112,6 +158,12 @@ self.addEventListener('message', (event) => {
         if (event.source) event.source.postMessage(reply);
     }
 
+    if (message.type === 'config') {
+        event.waitUntil(
+            caches.open(CONFIG_CACHE).then((cache) => cache.put(CLICK_URL_KEY, new Response(message.notificationClickUrl)))
+        );
+    }
+
     if (message.type === 'unfocused_notification') {
         // Firebase can send the same push to several tabs. Check focus across
         // all of them and reuse the tag so the same push shares one notification.
@@ -122,6 +174,7 @@ self.addEventListener('message', (event) => {
                     body: message.body,
                     tag: message.tag,
                     renotify: false,
+                    data: recentPushes.get(message.tag),
                 });
             })
         );
